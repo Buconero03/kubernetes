@@ -846,7 +846,7 @@ func (p *csiPlugin) NewBlockVolumeUnmapper(volName string, podUID types.UID) (vo
 	dataDir := getVolumeDeviceDataDir(unmapper.specName, p.host)
 	data, err := loadVolumeData(dataDir, volDataFileName)
 	if err != nil {
-		return nil, errors.New(log("unmapper failed to load volume data file [%s]: %v", dataDir, err))
+		return nil, fmt.Errorf("%s: %w", log("unmapper failed to load volume data file [%s]", dataDir), err)
 	}
 	unmapper.driverName = csiDriverName(data[volDataKey.driverName])
 	unmapper.volumeID = data[volDataKey.volHandle]

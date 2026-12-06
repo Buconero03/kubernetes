@@ -85,15 +85,17 @@ import (
 
 type csiBlockMapper struct {
 	csiClientGetter
-	k8s        kubernetes.Interface
-	plugin     *csiPlugin
-	driverName csiDriverName
-	specName   string
-	volumeID   string
-	readOnly   bool
-	spec       *volume.Spec
-	pod        *v1.Pod
-	podUID     types.UID
+	// True only when reconstructed from a trusted PV spec after metadata loss.
+	recoveredFromSpec bool
+	k8s               kubernetes.Interface
+	plugin            *csiPlugin
+	driverName        csiDriverName
+	specName          string
+	volumeID          string
+	readOnly          bool
+	spec              *volume.Spec
+	pod               *v1.Pod
+	podUID            types.UID
 	volume.MetricsProvider
 }
 
@@ -445,14 +447,31 @@ func (m *csiBlockMapper) TearDownDevice(globalMapPath, devicePath string) error 
 	ctx, cancel := createCSIOperationContext(m.spec, csiTimeout)
 	defer cancel()
 
+	// A mapper reconstructed from a PV spec has no vol_data.json. If staging
+	// is already absent, no NodeUnstageVolume call remains to be made.
+	// Ordinary unmapper instances preserve the original CSI-client contract.
+	if m.recoveredFromSpec {
+		stagingPath := m.GetStagingPath()
+		if _, statErr := os.Lstat(stagingPath); statErr != nil {
+			if !os.IsNotExist(statErr) {
+				return statErr
+			}
+			klog.V(4).Info(log("blockMapper.TearDownDevice recovered stagingPath(%s) is absent; skip CSI client lookup", stagingPath))
+			if cleanupErr := m.cleanupOrphanDeviceFiles(); cleanupErr != nil {
+				return cleanupErr
+			}
+			return nil
+		}
+	}
+
 	csiClient, err := m.csiClientGetter.Get()
 	if err != nil {
-		// Treat the absence of the CSI driver as a transient error
+		// Treat the absence of the CSI driver as a transient error.
 		// See https://github.com/kubernetes/kubernetes/issues/120268
 		return volumetypes.NewTransientOperationFailure(log("blockMapper.TearDownDevice failed to get CSI client: %v", err))
 	}
 
-	// Call NodeUnstageVolume
+	// Call NodeUnstageVolume.
 	stagingPath := m.GetStagingPath()
 	if _, err := os.Stat(stagingPath); err != nil {
 		if os.IsNotExist(err) {
@@ -467,7 +486,10 @@ func (m *csiBlockMapper) TearDownDevice(globalMapPath, devicePath string) error 
 		}
 	}
 	if err = m.cleanupOrphanDeviceFiles(); err != nil {
-		// V(4) for not so serious error
+		if m.recoveredFromSpec {
+			return err
+		}
+		// V(4) for not so serious error.
 		klog.V(4).Infof("Failed to clean up block volume directory %s", err)
 	}
 

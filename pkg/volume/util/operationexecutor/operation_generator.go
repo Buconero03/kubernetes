@@ -1302,16 +1302,28 @@ func (og *operationGenerator) GenerateUnmapDeviceFunc(
 		deviceToDetach.VolumeSpec.Name(),
 		"" /* podUID */)
 	if newUnmapperErr != nil {
-		// If vol_data.json has already been deleted by a prior partial run (e.g. a
-		// previous attempt that reached TearDownDevice before EBUSY), treat the
-		// unmapper as unavailable but still allow the operation closure to run so
-		// that RemoveMapPath and MarkDeviceAsUnmounted can complete the teardown.
-		// This mirrors the filesystem path, which handles os.ErrNotExist in
-		// NewUnmounter rather than failing the whole operation at construction time.
-		if !os.IsNotExist(newUnmapperErr) {
+		// A previous teardown attempt may already have removed the metadata.
+		if !goerrors.Is(newUnmapperErr, os.ErrNotExist) {
 			return volumetypes.GeneratedOperations{}, deviceToDetach.GenerateErrorDetailed("UnmapDevice.NewUnmapper failed", newUnmapperErr)
 		}
-		blockVolumeUnmapper = nil
+		// Plugins that support recovery must reconstruct their unmapper
+		// instead of silently skipping device teardown.
+		// For other plugins, preserve the existing missing-file fallback.
+		if recoveryPlugin, ok := blockVolumePlugin.(volume.BlockDeviceRecoveryPlugin); ok {
+			blockVolumeUnmapper, newUnmapperErr = recoveryPlugin.RecoverBlockDeviceUnmapper(volume.BlockDeviceRecoveryRequest{
+				Spec:          deviceToDetach.VolumeSpec,
+				VolumeName:    deviceToDetach.VolumeName,
+				GlobalMapPath: deviceToDetach.DeviceMountPath,
+			})
+			if newUnmapperErr != nil {
+				return volumetypes.GeneratedOperations{}, deviceToDetach.GenerateErrorDetailed("UnmapDevice.RecoverUnmapper failed", newUnmapperErr)
+			}
+			if blockVolumeUnmapper == nil {
+				return volumetypes.GeneratedOperations{}, deviceToDetach.GenerateErrorDetailed("UnmapDevice.RecoverUnmapper failed", fmt.Errorf("recovery plugin returned nil block volume unmapper"))
+			}
+		} else {
+			blockVolumeUnmapper = nil
+		}
 	}
 
 	unmapDeviceFunc := func() volumetypes.OperationContext {

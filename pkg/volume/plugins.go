@@ -1090,3 +1090,16 @@ type dummyPluginProber struct{}
 
 func (*dummyPluginProber) Init() error                  { return nil }
 func (*dummyPluginProber) Probe() ([]ProbeEvent, error) { return nil, nil }
+
+// BlockDeviceRecoveryRequest carries the recorded identity of a device pending teardown.
+type BlockDeviceRecoveryRequest struct {
+	Spec          *Spec
+	VolumeName    v1.UniqueVolumeName
+	GlobalMapPath string
+}
+
+// BlockDeviceRecoveryPlugin optionally reconstructs a device unmapper after metadata loss.
+// Implementations must verify the recorded identity before returning a usable unmapper.
+type BlockDeviceRecoveryPlugin interface {
+	RecoverBlockDeviceUnmapper(BlockDeviceRecoveryRequest) (CustomBlockVolumeUnmapper, error)
+}
